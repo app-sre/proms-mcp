@@ -2,6 +2,7 @@
 """Lean Proms MCP Server using FastMCP."""
 
 import asyncio
+import json
 import os
 import re
 import sys
@@ -10,6 +11,7 @@ from collections import defaultdict
 from collections.abc import Callable
 from datetime import UTC, datetime
 from functools import wraps
+from pathlib import Path
 from typing import Any
 
 import structlog
@@ -339,6 +341,33 @@ def validate_datasource(datasource_id: str) -> tuple[Any, str | None]:
     return datasource, None
 
 
+def write_export_file(file_path: str, data: Any) -> tuple[str | None, str | None]:
+    """Write query result data to a file.
+
+    Args:
+        file_path: Path to write the file to
+        data: Data to write (will be JSON serialized)
+
+    Returns:
+        Tuple of (success_path, error_message)
+    """
+    try:
+        # Validate file path
+        path_obj = Path(file_path)
+
+        # Ensure parent directory exists
+        path_obj.parent.mkdir(parents=True, exist_ok=True)
+
+        # Write data as JSON
+        with open(path_obj, "w") as f:
+            json.dump(data, f, indent=2, default=str)
+
+        return str(path_obj.absolute()), None
+
+    except Exception as e:
+        return None, f"Failed to write export file: {str(e)}"
+
+
 # Discovery Tools
 
 
@@ -443,7 +472,10 @@ async def get_metric_metadata(datasource_id: str, metric_name: str) -> dict[str,
 
 
 async def query_instant(
-    datasource_id: str, promql: str, time: str | None = None
+    datasource_id: str,
+    promql: str,
+    time: str | None = None,
+    export_file: str | None = None,
 ) -> dict[str, Any]:
     """Execute instant PromQL query.
 
@@ -451,13 +483,15 @@ async def query_instant(
         datasource_id: ID of the Prometheus datasource
         promql: PromQL query string
         time: Optional timestamp (RFC3339 or Unix timestamp)
+        export_file: Optional file path to export query results to
 
     Returns:
-        Dict with query results
+        Dict with query results and optional export file path
 
     Note:
         When using the time parameter, check your the current UTC date/time on local system
         to ensure queries use appropriate timestamps for meaningful results.
+        When export_file is provided, results are saved to the file and the file path is included in the response.
     """
     datasource, error = validate_datasource(datasource_id)
     if error:
@@ -471,13 +505,28 @@ async def query_instant(
         result = await client.query_instant(promql, time)
 
     if result["status"] == "success":
-        return {
+        response = {
             "status": "success",
             "data": result["data"],
             "datasource": datasource_id,
             "query": promql,
             "timestamp": datetime.now(UTC).isoformat(),
         }
+
+        # Handle file export if requested
+        if export_file:
+            file_path, file_error = write_export_file(export_file, response["data"])
+            if file_error:
+                return {
+                    "status": "error",
+                    "error": file_error,
+                    "datasource": datasource_id,
+                    "query": promql,
+                    "timestamp": datetime.now(UTC).isoformat(),
+                }
+            response["export_file"] = file_path
+
+        return response
     else:
         return {
             "status": "error",
@@ -489,7 +538,12 @@ async def query_instant(
 
 
 async def query_range(
-    datasource_id: str, promql: str, start: str, end: str, step: str
+    datasource_id: str,
+    promql: str,
+    start: str,
+    end: str,
+    step: str,
+    export_file: str | None = None,
 ) -> dict[str, Any]:
     """Execute range PromQL query.
 
@@ -499,13 +553,15 @@ async def query_range(
         start: Start timestamp (RFC3339 or Unix timestamp)
         end: End timestamp (RFC3339 or Unix timestamp)
         step: Step duration (e.g., "30s", "1m", "5m")
+        export_file: Optional file path to export query results to
 
     Returns:
-        Dict with query results
+        Dict with query results and optional export file path
 
     Note:
         Always check the current UTC date/time on your local system when constructing
         start and end timestamps to ensure queries cover the intended time range.
+        When export_file is provided, results are saved to the file and the file path is included in the response.
     """
     datasource, error = validate_datasource(datasource_id)
     if error:
@@ -519,13 +575,28 @@ async def query_range(
         result = await client.query_range(promql, start, end, step)
 
     if result["status"] == "success":
-        return {
+        response = {
             "status": "success",
             "data": result["data"],
             "datasource": datasource_id,
             "query": promql,
             "timestamp": datetime.now(UTC).isoformat(),
         }
+
+        # Handle file export if requested
+        if export_file:
+            file_path, file_error = write_export_file(export_file, response["data"])
+            if file_error:
+                return {
+                    "status": "error",
+                    "error": file_error,
+                    "datasource": datasource_id,
+                    "query": promql,
+                    "timestamp": datetime.now(UTC).isoformat(),
+                }
+            response["export_file"] = file_path
+
+        return response
     else:
         return {
             "status": "error",

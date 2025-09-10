@@ -18,6 +18,7 @@ from proms_mcp.server import (
     metrics_data,
     tool_error_handler,
     validate_datasource,
+    write_export_file,
 )
 
 
@@ -984,3 +985,273 @@ class TestFastMCPIntegration:
 
 
 # TestUnprotectedEndpoints class removed - no longer relevant with FastMCP built-in auth
+
+
+class TestFileExportFunctionality:
+    """Test the new file export functionality for query tools."""
+
+    def setup_method(self) -> None:
+        """Setup test fixtures."""
+        # Create a temporary directory for test files
+        self.temp_dir = tempfile.mkdtemp()
+        self.temp_path = Path(self.temp_dir)
+
+    def teardown_method(self) -> None:
+        """Cleanup test fixtures."""
+        import shutil
+
+        shutil.rmtree(self.temp_dir)
+
+    def test_write_export_file_success(self) -> None:
+        """Test successful file export."""
+
+        test_data = {
+            "data": {
+                "resultType": "vector",
+                "result": [{"metric": {"__name__": "up"}, "value": [1634567890, "1"]}],
+            }
+        }
+        test_file = self.temp_path / "test_export.json"
+
+        file_path, error = write_export_file(str(test_file), test_data)
+
+        assert error is None
+        assert file_path is not None
+        assert Path(file_path).exists()
+
+        # Verify file contents
+        with open(file_path) as f:
+            written_data = json.load(f)
+        assert written_data == test_data
+
+    def test_write_export_file_creates_directories(self) -> None:
+        """Test that export file creates parent directories."""
+
+        test_data = {"test": "data"}
+        nested_file = self.temp_path / "nested" / "dir" / "test.json"
+
+        file_path, error = write_export_file(str(nested_file), test_data)
+
+        assert error is None
+        assert file_path is not None
+        assert Path(file_path).exists()
+        assert Path(file_path).parent.exists()
+
+    def test_write_export_file_permission_error(self) -> None:
+        """Test file export with permission error."""
+
+        # Try to write to a non-existent root directory (should fail)
+        invalid_file = "/root/readonly/test.json"
+        test_data = {"test": "data"}
+
+        file_path, error = write_export_file(invalid_file, test_data)
+
+        assert file_path is None
+        assert error is not None
+        assert "Failed to write export file" in error
+
+    @pytest.mark.asyncio
+    async def test_query_instant_with_export_file(self) -> None:
+        """Test query_instant tool with file export."""
+        with patch("proms_mcp.server.config_loader") as mock_config:
+            mock_datasource = Mock()
+            mock_config.get_datasource.return_value = mock_datasource
+
+            with patch("proms_mcp.server.get_prometheus_client") as mock_get_client:
+                mock_client = AsyncMock()
+                mock_client.__aenter__.return_value = mock_client
+                mock_client.__aexit__.return_value = None
+                mock_client.query_instant.return_value = {
+                    "status": "success",
+                    "data": {
+                        "data": {
+                            "resultType": "vector",
+                            "result": [
+                                {
+                                    "metric": {"__name__": "up"},
+                                    "value": [1634567890, "1"],
+                                }
+                            ],
+                        }
+                    },
+                }
+                mock_get_client.return_value = mock_client
+
+                export_file = self.temp_path / "query_instant_export.json"
+
+                async with Client(get_app()) as client:
+                    result = await client.call_tool(
+                        "query_instant",
+                        {
+                            "datasource_id": "test-prometheus",
+                            "promql": "up",
+                            "export_file": str(export_file),
+                        },
+                    )
+
+                response_text = result.content[0].text
+                response_data = json.loads(response_text)
+
+                assert response_data["status"] == "success"
+                assert response_data["datasource"] == "test-prometheus"
+                assert response_data["query"] == "up"
+                assert "export_file" in response_data
+                assert "data" in response_data
+
+                # Verify file was created
+                assert Path(response_data["export_file"]).exists()
+
+    @pytest.mark.asyncio
+    async def test_query_range_with_export_file(self) -> None:
+        """Test query_range tool with file export."""
+        with patch("proms_mcp.server.config_loader") as mock_config:
+            mock_datasource = Mock()
+            mock_config.get_datasource.return_value = mock_datasource
+
+            with patch("proms_mcp.server.get_prometheus_client") as mock_get_client:
+                mock_client = AsyncMock()
+                mock_client.__aenter__.return_value = mock_client
+                mock_client.__aexit__.return_value = None
+                mock_client.query_range.return_value = {
+                    "status": "success",
+                    "data": {
+                        "data": {
+                            "resultType": "matrix",
+                            "result": [
+                                {
+                                    "metric": {"__name__": "up"},
+                                    "values": [[1634567890, "1"], [1634567950, "1"]],
+                                }
+                            ],
+                        }
+                    },
+                }
+                mock_get_client.return_value = mock_client
+
+                export_file = self.temp_path / "query_range_export.json"
+
+                async with Client(get_app()) as client:
+                    result = await client.call_tool(
+                        "query_range",
+                        {
+                            "datasource_id": "test-prometheus",
+                            "promql": "up",
+                            "start": "2024-01-01T00:00:00Z",
+                            "end": "2024-01-01T01:00:00Z",
+                            "step": "1m",
+                            "export_file": str(export_file),
+                        },
+                    )
+
+                response_text = result.content[0].text
+                response_data = json.loads(response_text)
+
+                assert response_data["status"] == "success"
+                assert response_data["datasource"] == "test-prometheus"
+                assert response_data["query"] == "up"
+                assert "export_file" in response_data
+
+                # Verify file was created
+                assert Path(response_data["export_file"]).exists()
+
+    @pytest.mark.asyncio
+    async def test_query_instant_export_file_error(self) -> None:
+        """Test query_instant with file export error."""
+        with patch("proms_mcp.server.config_loader") as mock_config:
+            mock_datasource = Mock()
+            mock_config.get_datasource.return_value = mock_datasource
+
+            with patch("proms_mcp.server.get_prometheus_client") as mock_get_client:
+                mock_client = AsyncMock()
+                mock_client.__aenter__.return_value = mock_client
+                mock_client.__aexit__.return_value = None
+                mock_client.query_instant.return_value = {
+                    "status": "success",
+                    "data": {"data": {"resultType": "vector", "result": []}},
+                }
+                mock_get_client.return_value = mock_client
+
+                # Use an invalid file path
+                invalid_export_file = "/root/readonly/cannot_write.json"
+
+                async with Client(get_app()) as client:
+                    result = await client.call_tool(
+                        "query_instant",
+                        {
+                            "datasource_id": "test-prometheus",
+                            "promql": "up",
+                            "export_file": invalid_export_file,
+                        },
+                    )
+
+                response_text = result.content[0].text
+                response_data = json.loads(response_text)
+
+                assert response_data["status"] == "error"
+                assert "Failed to write export file" in response_data["error"]
+
+    @pytest.mark.asyncio
+    async def test_query_instant_without_export_file(self) -> None:
+        """Test query_instant without export file still works normally."""
+        with patch("proms_mcp.server.config_loader") as mock_config:
+            mock_datasource = Mock()
+            mock_config.get_datasource.return_value = mock_datasource
+
+            with patch("proms_mcp.server.get_prometheus_client") as mock_get_client:
+                mock_client = AsyncMock()
+                mock_client.__aenter__.return_value = mock_client
+                mock_client.__aexit__.return_value = None
+                mock_client.query_instant.return_value = {
+                    "status": "success",
+                    "data": {"data": {"resultType": "vector", "result": []}},
+                }
+                mock_get_client.return_value = mock_client
+
+                async with Client(get_app()) as client:
+                    result = await client.call_tool(
+                        "query_instant",
+                        {"datasource_id": "test-prometheus", "promql": "up"},
+                    )
+
+                response_text = result.content[0].text
+                response_data = json.loads(response_text)
+
+                assert response_data["status"] == "success"
+                assert "export_file" not in response_data
+                assert "data" in response_data
+
+    @pytest.mark.asyncio
+    async def test_query_range_without_export_file(self) -> None:
+        """Test query_range without export file still works normally."""
+        with patch("proms_mcp.server.config_loader") as mock_config:
+            mock_datasource = Mock()
+            mock_config.get_datasource.return_value = mock_datasource
+
+            with patch("proms_mcp.server.get_prometheus_client") as mock_get_client:
+                mock_client = AsyncMock()
+                mock_client.__aenter__.return_value = mock_client
+                mock_client.__aexit__.return_value = None
+                mock_client.query_range.return_value = {
+                    "status": "success",
+                    "data": {"data": {"resultType": "matrix", "result": []}},
+                }
+                mock_get_client.return_value = mock_client
+
+                async with Client(get_app()) as client:
+                    result = await client.call_tool(
+                        "query_range",
+                        {
+                            "datasource_id": "test-prometheus",
+                            "promql": "up",
+                            "start": "2024-01-01T00:00:00Z",
+                            "end": "2024-01-01T01:00:00Z",
+                            "step": "1m",
+                        },
+                    )
+
+                response_text = result.content[0].text
+                response_data = json.loads(response_text)
+
+                assert response_data["status"] == "success"
+                assert "export_file" not in response_data
+                assert "data" in response_data
